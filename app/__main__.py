@@ -38,7 +38,7 @@ from .responses import is_message_blocked, is_transient_response
 from .settings import (
     parse_csv_list,
     parse_int_setting,
-    parse_requester_ids,
+    parse_admin_ids,
     parse_retry_delay,
 )
 from .user_manager import UserManager
@@ -640,7 +640,7 @@ async def main() -> None:
     max_channels = parse_int_setting(os.environ.get("MAX_JOINED_CHANNELS"), default=100)
 
     # ADMINS: Has full control and can use /admin, /add_user, /state, etc.
-    admins = parse_requester_ids(os.environ.get("ADMINS"))
+    admins = parse_admin_ids(os.environ.get("ADMINS"))
 
     default_transients = ["...", "please wait", "processing...", "⏳", "⌛"]
     transient_texts = parse_csv_list(os.environ.get("TRANSIENT_TEXTS"), default=default_transients)
