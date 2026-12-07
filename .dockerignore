@@ -1,0 +1,24 @@
+# Git
+.git
+.gitignore
+
+# Secrets & environment (env vars are injected at runtime via docker-compose env_file)
+.env
+.env.*
+
+# Virtual environments
+.venv/
+venv/
+
+# Runtime state (mounted as volumes at runtime, never baked into the image)
+data/
+sessions/
+
+# Not needed inside the image
+assets/
+tests/
+.vscode/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+run_bot.bat

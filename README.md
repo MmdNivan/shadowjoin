@@ -128,7 +128,7 @@ pip install -r requirements.txt
 ### 2. Run
 
 ```bash
-python -m src
+python -m app
 ```
 
 </details>
