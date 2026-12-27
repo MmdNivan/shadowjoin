@@ -50,6 +50,7 @@ MAX_TRANSIENT_RESPONSES = 10
 FOLLOWUP_WINDOW_SECONDS = 2
 MAX_QUEUE_SIZE = 100
 CLEANUP_DELAY_SECONDS = 1.5
+FORWARD_CHUNK_DELAY_SECONDS = 3.0
 
 
 class DeliveryCancelledError(Exception):
@@ -99,7 +100,7 @@ async def safe_forward_messages(
     progress: ProgressReporter | None = None,
     cancel_event: asyncio.Event | None = None,
     chunk_size: int = 5,
-    delay_between_chunks: float = 1.5,
+    delay_between_chunks: float = FORWARD_CHUNK_DELAY_SECONDS,
 ) -> int:
     """Forward messages in safe chunk sizes with FloodWait and cancellation handling."""
     sent = 0
@@ -389,6 +390,7 @@ async def deliver(
     recipient: str | int,
     tracker: ChannelTracker,
     pacing_delay: float,
+    forward_chunk_delay: float,
     transient_texts: list[str],
     blocked_words: list[str],
     cancel_event: asyncio.Event,
@@ -463,9 +465,31 @@ async def deliver(
         return status, []
 
     try:
-        saved_backup = await client.forward_messages("me", deliverable_messages)
-        if not isinstance(saved_backup, list):
-            saved_backup = [saved_backup]
+        saved_backup: list[object] = []
+        for i in range(0, len(deliverable_messages), 5):
+            chunk = deliverable_messages[i : i + 5]
+            try:
+                backed = await client.forward_messages("me", chunk)
+            except FloodWaitError as err:
+                logging.warning("FloodWait during Saved Messages backup: %ss", err.seconds)
+                await progress.report(f"[ⴵ] Rate limit: waiting {err.seconds}s before backup...")
+                await interruptible_sleep(err.seconds + 1, cancel_event)
+                try:
+                    backed = await client.forward_messages("me", chunk)
+                except FloodWaitError as retry_err:
+                    logging.warning(
+                        "FloodWait again during backup: %ss; delivering original chunk without backup",
+                        retry_err.seconds,
+                    )
+                    backed = chunk  # Keep the chunk deliverable even without a backup copy
+            if isinstance(backed, list):
+                saved_backup.extend(backed)
+            elif backed:
+                saved_backup.append(backed)
+            if i + 5 < len(deliverable_messages):
+                await interruptible_sleep(forward_chunk_delay, cancel_event)
+    except DeliveryCancelledError:
+        raise
     except Exception as e:
         logging.error("Failed to back up to Saved Messages: %s", e)
         saved_backup = deliverable_messages
@@ -481,6 +505,7 @@ async def deliver(
             messages=saved_backup,
             progress=progress,
             cancel_event=cancel_event,
+            delay_between_chunks=forward_chunk_delay,
         )
     else:
         sent_count = len(saved_backup)
@@ -539,6 +564,7 @@ async def process_tasks(
     retry_delay_seconds: float,
     tracker: ChannelTracker,
     pacing_delay: float,
+    forward_chunk_delay: float,
     transient_texts: list[str],
     blocked_words: list[str],
     active_tasks: dict[str, DeliveryTask],
@@ -562,6 +588,7 @@ async def process_tasks(
                 recipient=task.recipient,
                 tracker=tracker,
                 pacing_delay=pacing_delay,
+                forward_chunk_delay=forward_chunk_delay,
                 transient_texts=transient_texts,
                 blocked_words=blocked_words,
                 cancel_event=task.cancel_event,
@@ -637,6 +664,7 @@ async def main() -> None:
     api_hash = os.environ["API_HASH"]
     retry_delay_seconds = parse_retry_delay(os.environ.get("RETRY_DELAY_SECONDS"))
     pacing_delay = float(os.environ.get("JOIN_PACING_DELAY_SECONDS", "3"))
+    forward_chunk_delay = float(os.environ.get("FORWARD_CHUNK_DELAY_SECONDS", str(FORWARD_CHUNK_DELAY_SECONDS)))
     max_channels = parse_int_setting(os.environ.get("MAX_JOINED_CHANNELS"), default=100)
 
     # ADMINS: Has full control and can use /admin, /add_user, /state, etc.
@@ -899,6 +927,7 @@ async def main() -> None:
             retry_delay_seconds=retry_delay_seconds,
             tracker=tracker,
             pacing_delay=pacing_delay,
+            forward_chunk_delay=forward_chunk_delay,
             transient_texts=transient_texts,
             blocked_words=blocked_words,
             active_tasks=active_tasks,
